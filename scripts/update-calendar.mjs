@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { assertCalendarData, checkHttp, expectedDay, withRetry } from "./calendar-reliability.mjs";
 
 const URL = "https://www.tamildailycalendar.com/tamil_daily_calendar.php";
 
@@ -441,15 +442,18 @@ function tidySubakariyam(value) {
   return result;
 }
 
-async function main() {
+async function fetchCalendarData(expected) {
   const response = await fetch(URL, {
+    signal: AbortSignal.timeout(30_000),
     headers: {
-      "user-agent": "Mozilla/5.0 GitHub Tamil Calendar Updater"
+      "user-agent": "Mozilla/5.0 GitHub Tamil Calendar Updater",
+      "cache-control": "no-cache"
     }
   });
 
   if (!response.ok) {
-    throw new Error(`Calendar website returned HTTP ${response.status}`);
+    await response.body?.cancel();
+    checkHttp(response.status);
   }
 
   const html = await response.text();
@@ -515,14 +519,20 @@ async function main() {
     ),
     updated_at: new Date().toISOString()
   };
+  assertCalendarData(data, expected);
+  return data;
+}
 
+async function main() {
+  const expected = expectedDay();
+  const data = await withRetry("calendar data", () => fetchCalendarData(expected));
   await fs.mkdir("data", { recursive: true });
-
   await fs.writeFile(
-    "data/calendar.json",
+    "data/calendar.json.tmp",
     JSON.stringify(data, null, 2) + "\n",
     "utf8"
   );
+  await fs.rename("data/calendar.json.tmp", "data/calendar.json");
 
   console.log(JSON.stringify(data, null, 2));
 }
