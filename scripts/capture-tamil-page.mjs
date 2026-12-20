@@ -1,21 +1,27 @@
 import fs from "node:fs/promises";
 import { chromium } from "playwright";
+import { assertFreshDate, checkHttp, dateKey, expectedDay, withRetry } from "./calendar-reliability.mjs";
 
 const SOURCE_URL =
   "https://www.tamildailycalendar.com/tamil_daily_calendar.php";
+const expected = expectedDay();
 
-const browser = await chromium.launch({ headless: true });
+await withRetry("Tamil image capture", async () => {
+const browser = await chromium.launch({ headless: true, timeout: 15_000 });
 
 try {
   const page = await browser.newPage({
     viewport: { width: 800, height: 480 },
     deviceScaleFactor: 1
   });
+  page.setDefaultTimeout(15_000);
 
   // Reproduce the SAME crop that the old E1002 page used.
   // The iframe is only used here, inside GitHub Actions.
   // The E1002 itself will never load the remote iframe.
-  await page.setContent(`<!doctype html>
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.url().startsWith(SOURCE_URL) && r.request().isNavigationRequest(), { timeout: 30_000 }),
+    page.setContent(`<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
@@ -51,7 +57,9 @@ iframe{
   <iframe id="calendar" src="${SOURCE_URL}"></iframe>
 </div>
 </body>
-</html>`, { waitUntil: "domcontentloaded" });
+</html>`, { waitUntil: "domcontentloaded", timeout: 30_000 })
+  ]);
+  checkHttp(response.status());
 
   // Give the remote calendar enough time to finish painting.
   await page.waitForTimeout(8000);
@@ -63,17 +71,23 @@ iframe{
   if (!frame) {
     throw new Error("Tamil calendar iframe did not load.");
   }
+  await frame.waitForLoadState("load", { timeout: 15_000 });
+  const lines = (await frame.locator("body").innerText()).split(/\r?\n/);
+  assertFreshDate(lines.find(line => dateKey(line)), expected);
 
   await page.screenshot({
-    path: "tamil-calendar.png",
+    path: "tamil-calendar.tmp.png",
     type: "png",
-    fullPage: false
+    fullPage: false,
+    timeout: 15_000
   });
+  await fs.rename("tamil-calendar.tmp.png", "tamil-calendar.png");
 
   console.log("Captured Tamil calendar crop to tamil-calendar.png");
 } finally {
   await browser.close();
 }
+});
 
 // Generate the tiny static E1002 page.
 // No iframe, no JavaScript, no remote fetch.

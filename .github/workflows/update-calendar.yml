@@ -8,9 +8,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: tamil-calendar-update
+  cancel-in-progress: false
+
 jobs:
   update-calendar:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Check out repository
@@ -33,6 +38,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install pillow
 
+      - name: Set intended calendar day (SGT)
+        run: echo "CALENDAR_EXPECTED_DATE=$(TZ=Asia/Singapore date +%F)" >> "$GITHUB_ENV"
+
+      - name: Test retry and freshness rules
+        run: node --test scripts/calendar-reliability.test.mjs
+
       - name: Fetch and translate English calendar data
         run: node scripts/update-calendar.mjs
 
@@ -44,6 +55,11 @@ jobs:
 
       - name: Render direct E1002 BMP outputs
         run: node scripts/render-e1002-bmps.mjs
+
+      - name: Validate freshness and E1002 image integrity
+        run: |
+          node scripts/validate-calendar.mjs
+          python scripts/validate-calendar-images.py
 
       - name: Save updated static calendar pages
         run: |
@@ -60,3 +76,9 @@ jobs:
 
           git diff --cached --quiet || git commit -m "Update static Tamil calendar pages"
           git push
+
+      - name: Report failed refresh
+        if: failure()
+        run: |
+          echo "::error::Calendar refresh failed; no replacement calendar was published by this failed refresh unless the publish step had already completed. Check the failed step and retain the last successful output."
+          echo "### Calendar refresh failed — check last successful calendar date before use." >> "$GITHUB_STEP_SUMMARY"
